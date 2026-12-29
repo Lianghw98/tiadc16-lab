@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TI-ADC · 16 点空间 FFT 校准实验</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#17314a;background:#f2f5f8;font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}main{max-width:1140px;margin:auto;padding:30px 22px}header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap}h1{font-size:28px;letter-spacing:-.6px;margin:3px 0 9px}small,.sub{color:#526b7e;font-size:13px}strong{color:#006d69;letter-spacing:1px}button,input,select{font:inherit;color:inherit;accent-color:#087f79}button,select,input[type=number]{border:1px solid #c8d5df;border-radius:7px;background:white;padding:5px 9px}button{cursor:pointer}button:hover,button.on{color:white;background:#13645f;border-color:#13645f}input[type=number]{width:90px}.panel,article{background:white;border:1px solid #d7e2e9;border-radius:13px;padding:17px 21px;margin:13px 0}.row{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}.row+.row{margin-top:13px}.group{display:flex;gap:6px;flex-wrap:wrap}.stats,.plots{display:grid;gap:13px;grid-template-columns:repeat(3,1fr)}.stats div{background:#17314a;border-radius:11px;padding:12px 21px;color:#c9dce7;font-size:14px}.stats b{display:block;font-size:26px;color:white;line-height:1.45;font-variant-numeric:tabular-nums}.stats div:first-child{background:#006e6a}.plots{grid-template-columns:1fr 1fr}article{margin:0;min-width:0;padding:16px 18px}h2{font-size:17px;margin:0 0 3px}svg{display:block;width:100%;font:12px "Segoe UI","Microsoft YaHei",sans-serif;overflow:visible}svg text{fill:#526b7e}p{margin:5px 0}.legend{display:flex;gap:18px;align-items:center;margin:15px 0 9px;flex-wrap:wrap;font-size:13px}.legend span:before{content:"";width:16px;height:4px;vertical-align:middle;margin-right:6px;display:inline-block;background:currentColor}.inspect{flex:1;min-width:135px}output{font-weight:600}#detail{font-size:14px}details{margin:16px 3px;color:#395367}summary{cursor:pointer;font-weight:bold}code{font:14px Consolas,monospace}label{white-space:nowrap}#warn{font-weight:600;color:#9f4317} @media(max-width:760px){.plots,.stats{grid-template-columns:1fr}main{padding:13px}.stats{gap:5px}.stats div{display:flex;justify-content:space-between;align-items:center}.stats b{font-size:21px}h1{font-size:23px}.panel,article{padding:13px}}
+</style>
+<main>
+<header><div><strong>TI-ADC　/　16 × 500 MS/s</strong><h1>空间 FFT 能保住输入单音吗？</h1></div><div class="sub">8 GS/s　·　每路 4096 点 / 块　·　8.192 μs / 块</div></header>
+<section class="panel" id="controls">
+<div class="row"><b>输入频率</b><div class="group" id="presets"><button data-f="1000">1 GHz</button><button data-f="2000">2 GHz</button><button data-f="1125">1.125 GHz 对照</button><button data-f="1000.001">1 GHz + 1 kHz</button></div><label><input type="number" id="freq" value="1000" min="1" max="3999" step="any" style="width:112px"> MHz</label></div>
+<div class="row"><label>单音峰值 <input id="amp" type="number" min=".01" max="2048" step="any" value="512"> LSB</label><label>冻结门限 <input id="thr" type="number" min=".001" max="2048" step="any" value="4"> LSB</label><label>步长 <select id="mu"><option value=".25">1/4</option><option value=".125" selected>1/8</option><option value=".0625">1/16</option><option value=".03125">1/32</option></select></label>
+<label><input type="checkbox" id="warm"> 用漂移前的校准值启动</label><label><input type="checkbox" id="drift" checked> 第 33 块加入漂移</label></div>
+</section>
+<div class="row"><b id="blockName"></b><input type="range" class="inspect" id="block" min="1" max="96" value="96"><output id="time"></output><button id="reset">恢复默认</button></div>
+<p id="warn"></p>
+<section class="stats"><div>FFT 法输出幅度 / 输入<b id="ratio"></b></div><div>传统均值法输出幅度 / 输入<b id="old"></b></div><div>FFT 法残余失调 RMS<b id="rms"></b></div></section>
+<div class="legend"><span style="color:#007f77">选择性 FFT</span><span style="color:#c15721">传统均值</span><span style="color:#3e5d88">真实失调</span>虚线标记当前块，浅色区表示漂移后</div>
+<div class="plots">
+<article><h2>单音幅度保留率（%）</h2><div class="sub">按每块的实际输出拟合正弦幅度，含同频残差</div><svg id="ret" viewBox="0 0 490 215"></svg></article>
+<article><h2>残余失调 RMS（LSB）</h2><div class="sub">16 路真实失调与 FFT 校准系数之差，不含公共直流</div><svg id="err" viewBox="0 0 490 215"></svg></article>
+<article><h2>16 点空间谱 <small>· 当前块</small></h2><div id="held" class="sub"></div><svg id="bins" viewBox="0 0 490 215"></svg></article>
+<article><h2>逐通道校准系数（LSB）</h2><div class="sub">当前块实际使用的系数，更新在下一块生效</div><svg id="coef" viewBox="0 0 490 215"></svg></article>
+</div>
+<section class="panel" id="detail"></section>
+<details open><summary>如何验证模型的边界</summary>
+<p>① 选 1 GHz 或 2 GHz，拖到第 1 块，看输入分别落在 bin 2、14 或 4、12。拖回末块，比较两种方法的保留率。切换 1.125 GHz，两个算法应该接近重合。</p>
+<p>② 勾选历史校准值，打开漂移。bin 2、4、5 上分别加入幅度为 0.8、0.5、1 LSB 的失调分量。1 GHz 下 bin 2 的漂移不可见，最终 RMS 接近 0.8/√2。2 GHz 下对应 0.5/√2。</p>
+<p>③ 选 1 GHz，峰值改成 6 LSB，门限保持 4 LSB，勾选历史值并关掉漂移。双边谱每侧只有 3 LSB，检测会漏掉输入。门限过低也可能误冻结真实失调。</p>
+<p>④ 试 1 GHz + 1 kHz。有限长度均值有泄漏，且相位随块变化。这里使用简单门限，没有增加滞回或抗误判逻辑。</p>
+</details>
+<details><summary>计算约定和硬件假设</summary>
+<p>模型采用理想线性采样，单音相位 0.37 rad，无噪声、量化、饱和、增益失配或通道时偏。峰值以 LSB 为单位。网页以有限余弦和精确计算每路块均值，等价于逐点平均。幅度拟合使用正余弦两列最小二乘。算法不读取输入频率和真实失调。</p>
+<p><code>Z = FFT(mean(Y,2) − C) / 16</code>。令 bin 0 及幅度超过门限的共轭对更新量为零，其他位置取 Z，得到 D。<code>C ← C + μ · real(IFFT(16D))</code>。冻结保留旧系数。传统算法仅禁止更新公共直流。</p>
+<p>本模型用于验证可观测性和跟踪效果。幅度约为 100% 仍可能存在同频失调引起的幅相偏差。未知的同频失调不能单靠这 16 个均值恢复。</p>
+</details>
+</main>
+<script>
+"use strict";
+const seq=(n,fn)=>Array.from({length:n},(_,i)=>fn(i)), M=16,N=4096,tw=2*Math.PI;
+const base=[3,-2,1,4,-3,2,-1,0,2,-4,3,-2,1,-1,-3,0];
+const sum=a=>a.reduce((u,v)=>u+v,0), dot=(a,b)=>sum(a.map((v,i)=>v*b[i]));
+const bias=base.map(x=>x-sum(base)/M);
+const step=seq(M,k=>.8*Math.cos(tw*2*k/M+.3)+.5*Math.sin(tw*4*k/M)+Math.cos(tw*5*k/M));
+const C=seq(M,p=>seq(M,k=>Math.cos(tw*p*k/M))),S=seq(M,p=>seq(M,k=>Math.sin(tw*p*k/M)));
+function avg(f,k,b,q){
+ let r=q*f/500;r-=Math.round(r);
+ let a=q*(.37+tw*f*k/8000)+tw*((r*b*N)%1)+Math.PI*r*(N-1);
+ let d=r===0?1:Math.sin(Math.PI*r*N)/(N*Math.sin(Math.PI*r));
+ return [d*Math.cos(a),d*Math.sin(a)];
+}
+function model(f,A,T,mu,warm,drift){
+ let c=bias.map(x=>warm?x:0),a=c.slice();
+ return seq(96,b=>{
+  const truth=bias.map((x,i)=>x+(drift&&b>=32?step[i]:0));
+  const u=seq(M,i=>avg(f,i,b,1)),v=seq(M,i=>avg(f,i,b,2));
+  const y=truth.map((x,i)=>x+A*u[i][0]),diff=y.map((x,i)=>x-c[i]);
+  const re=C.map(r=>dot(r,diff)/M),im=S.map(r=>-dot(r,diff)/M);
+  const mag=re.map((x,p)=>Math.hypot(x,im[p])),mask=mag.map((x,p)=>p>0&&Math.max(x,mag[M-p])>T);
+  const cc=(M+sum(v.map(x=>x[0])))/2, ss=M-cc,cs=sum(v.map(x=>x[1]))/2;
+  function ratio(h){
+   const res=truth.map((x,i)=>x-h[i]),xc=dot(res,u.map(x=>x[0])),xs=dot(res,u.map(x=>x[1]));
+   return 100*Math.hypot(A+(ss*xc-cs*xs)/(cc*ss-cs*cs),(cc*xs-cs*xc)/(cc*ss-cs*cs))/A;
+  }
+  const rms=Math.sqrt(sum(truth.map((x,i)=>(x-c[i])**2))/M);
+  const record={truth,c,a,mag,mask,rms,fft:ratio(c),plain:ratio(a)};
+  c=c.map((x,k)=>x+mu*sum(re.map((z,p)=>p&&!mask[p]?z*C[p][k]-im[p]*S[p][k]:0)));
+  a=a.map((x,k)=>x+mu*(y[k]-sum(y)/M-x));
+  return record;
+ });
+}
+const $=id=>document.getElementById(id),teal='#007f77',orange='#c15721',blue='#3e5d88';
+const line=(x,y,u,v,color='#dce5eb',dash='')=>'<line x1="'+x+'" y1="'+y+'" x2="'+u+'" y2="'+v+'" stroke="'+color+'" stroke-dasharray="'+dash+'"/>';
+const label=(x,y,s,a='middle')=>'<text x="'+x+'" y="'+y+'" text-anchor="'+a+'">'+s+'</text>';
+function plot(id,series,idx,channels=false){
+ const data=series.flatMap(s=>s[0]),count=series[0][0].length;
+ const low=Math.min(0,...data),hi=Math.max(id==='ret'?105:1,...data)*1.06;
+ const X=i=>57+415*i/(count-1),Y=v=>176-151*(v-low)/(hi-low);
+ let html=!channels&&$('drift').checked?'<rect x="'+X(32)+'" y="25" width="'+(472-X(32))+'" height="151" fill="#eef5f6"/>':'';
+ for(let i=0;i<=4;i++){let v=low+i*(hi-low)/4;html+=line(57,Y(v),472,Y(v))+label(49,Y(v)+4,+v.toFixed(hi-low>20?0:2),'end')}
+ for(let i of channels?seq(16,i=>i):[0,15,31,47,63,79,95])html+=label(X(i),194,i+(channels?0:1));
+ html+=label(265,212,channels?'通道 k':'数据块');
+ if(!channels)html+=line(X(idx),20,X(idx),176,'#516575','4 3');
+ for(let [arr,col] of series){
+ html+='<polyline points="'+arr.map((v,i)=>X(i)+','+Y(v)).join(' ')+'" fill="none" stroke="'+col+'" stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="'+(col===orange?'6 4':'none')+'"/>';
+ arr.forEach((v,i)=>{if(channels||i===idx)html+='<circle cx="'+X(i)+'" cy="'+Y(v)+'" r="3.4" fill="'+col+'"><title>'+v.toFixed(5)+'</title></circle>'});
+ }
+ $(id).innerHTML=html;
+}
+function spectrum(r,T){
+ let floor=-80,top=Math.max(20,Math.ceil(20*Math.log10(Math.max(T,...r.mag))/20)*20);
+ const Y=v=>174-150*(v-floor)/(top-floor);let h='';
+ for(let d=floor;d<=top;d+=20)h+=line(51,Y(d),477,Y(d))+label(45,Y(d)+4,d,'end');
+ r.mag.forEach((v,i)=>{let x=64+i*26.6,y=Y(Math.max(floor,20*Math.log10(v)));
+ h+='<rect x="'+(x-8)+'" y="'+y+'" width="16" height="'+(174-y)+'" fill="'+(i===0?'#96a4ae':r.mask[i]?orange:teal)+'"><title>bin '+i+' · '+v.toPrecision(5)+' LSB</title></rect>'+label(x,193,i)});
+ let t=Y(20*Math.log10(T));$('bins').innerHTML=h+line(51,t,477,t,orange,'4 3')+label(265,212,'空间 bin p  ·  纵轴 dB re 1 LSB，低于 −80 dB 截断');
+}
+function render(){
+ let f=+$('freq').value,A=+$('amp').value,T=+$('thr').value,i=+$('block').value-1;
+ if(!['freq','amp','thr'].every(id=>$(id).checkValidity()&&$(id).value!=='')){$('warn').textContent='输入超界，保留上次结果。频率 1–3999 MHz，峰值 0.01–2048，门限 0.001–2048 LSB。';return}
+ $('warn').textContent='';
+ document.querySelectorAll('[data-f]').forEach(b=>b.classList.toggle('on',+b.dataset.f===f));
+ const data=model(f,A,T,+$('mu').value,$('warm').checked,$('drift').checked),r=data[i];
+ const held=r.mask.flatMap((v,p)=>v?[p]:[]),bits=held.join('、')||'无';
+ $('blockName').textContent='第 '+(i+1)+' / 96 块';$('time').textContent='起点 '+(i*8.192).toFixed(3)+' μs';
+ $('ratio').textContent=r.fft.toFixed(3)+'%';$('old').textContent=r.plain.toFixed(3)+'%';$('rms').textContent=r.rms.toFixed(4)+' LSB';
+ $('held').textContent='冻结 bin　'+bits+'　·　橙色虚线为门限';
+ plot('ret',[[data.map(v=>v.fft),teal],[data.map(v=>v.plain),orange]],i);
+ plot('err',[[data.map(v=>v.rms),teal]],i);
+ plot('coef',[[r.truth,blue],[r.c,teal]],i,true);spectrum(r,T);
+ $('detail').textContent='本块可更新 '+(15-held.length)+' / 15 个失配自由度。'+(held.length?'冻结分量沿用历史值，其上的失调和漂移仍可能混入单音。':'当前没有超门限分量。弱相干单音若低于门限，仍可能被均值环路消除。')+' 公共直流始终保留。';
+}
+$('controls').oninput=render;$('block').oninput=render;
+document.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{$('freq').value=b.dataset.f;render()});
+$('reset').onclick=()=>{for(let id of ['freq','amp','thr','block'])$(id).value=$(id).defaultValue;$('warm').checked=false;$('drift').checked=true;$('mu').value='.125';render()};
+render();
+</script></html>
